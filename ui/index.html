@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>本地 AI 网关</title>
+<link rel="stylesheet" href="ui/app.css">
+</head>
+<body>
+<button type="button" class="skip-link" id="skipLink">跳到主要内容</button>
+
+<div class="topbar" id="topbar">
+  <header class="app-header">
+    <div class="brand">本地 AI 网关 <span class="ver">v2</span></div>
+    <div class="addr" id="listenHint"></div>
+  </header>
+  <nav class="tabs" role="tablist" aria-label="管理页导航">
+    <button type="button" role="tab" id="tabbtn-channels" data-tab="channels" aria-controls="tab-channels" aria-selected="true" tabindex="0" class="active">渠道</button>
+    <button type="button" role="tab" id="tabbtn-models" data-tab="models" aria-controls="tab-models" aria-selected="false" tabindex="-1">模型</button>
+    <button type="button" role="tab" id="tabbtn-strategy" data-tab="strategy" aria-controls="tab-strategy" aria-selected="false" tabindex="-1">切换策略</button>
+    <button type="button" role="tab" id="tabbtn-gateway" data-tab="gateway" aria-controls="tab-gateway" aria-selected="false" tabindex="-1">网关</button>
+    <button type="button" role="tab" id="tabbtn-usage" data-tab="usage" aria-controls="tab-usage" aria-selected="false" tabindex="-1">用量</button>
+  </nav>
+</div>
+
+<main id="main" tabindex="-1">
+  <section id="tab-channels" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-channels" tabindex="0"></section>
+  <section id="tab-models" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-models" tabindex="0" hidden></section>
+  <section id="tab-strategy" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-strategy" tabindex="0" hidden></section>
+  <section id="tab-gateway" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-gateway" tabindex="0" hidden></section>
+  <section id="tab-usage" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-usage" tabindex="0" hidden></section>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="dlg" class="dlg" aria-labelledby="dlgTitle">
+  <form method="dialog" class="dlg-form">
+    <h3 id="dlgTitle"></h3>
+    <div class="dlg-text" id="dlgText"></div>
+    <div class="dlg-actions">
+      <button type="submit" value="cancel" class="btn" id="dlgCancel" autofocus>取消</button>
+      <button type="submit" value="ok" class="btn danger" id="dlgOk">确定</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="ui/app.js"></script>
+</body>
+</html>
