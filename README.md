@@ -1,6 +1,6 @@
-# 本地 AI 网关（v2）
+# 渡口 Ferry — 本地 AI 网关（v2）
 
-一个跑在本机的轻量 AI 路由网关：把多个外部模型平台（预置蚂蚁数科 DT MaaS、腾讯云 TokenHub，也可自行新增任意 OpenAI 兼容渠道）接成同一份接入地址，对外提供 **OpenAI Chat Completions** 与 **Anthropic Messages** 接口，供 Claude Code、Codex、Cursor、OpenAI/Anthropic SDK 等客户端使用。
+渡口（Ferry）是一个跑在本机的轻量 AI 路由网关：把多个外部模型平台（预置蚂蚁数科 DT MaaS、腾讯云 TokenHub，也可自行新增任意 OpenAI 兼容渠道）接成同一份接入地址，对外提供 **OpenAI Chat Completions** 与 **Anthropic Messages** 接口，供 Claude Code、Codex、Cursor、OpenAI/Anthropic SDK 等客户端使用。
 
 API Key 全部在本地管理页填写并保存在本机，**代码里不含任何 Key**。
 

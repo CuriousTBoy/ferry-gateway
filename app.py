@@ -1,4 +1,4 @@
-"""本地 AI 网关（v2）
+"""渡口 Ferry — 本地 AI 网关（v2）
 
 对外：OpenAI Chat Completions + Anthropic Messages，按「渠道前缀/模型 id」路由到上游渠道。
 对内：同端口挂管理页（渠道 / 模型 / 切换策略 / 网关 / 用量 五个页签）：
@@ -562,14 +562,14 @@ async def lifespan(app: FastAPI):
     try:
         get_config()
     except ConfigError as exc:
-        print(f"[local-gateway] 警告：{exc}")
+        print(f"[ferry-gateway] 警告：{exc}")
     app.state.client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=15.0, read=900.0, write=60.0, pool=30.0),
         limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
     )
-    print(f"[local-gateway] 管理页   http://127.0.0.1:{PORT}/")
-    print(f"[local-gateway] 接入地址 http://127.0.0.1:{PORT}/v1")
-    print(f"[local-gateway] 配置     {CONFIG_PATH}")
+    print(f"[ferry-gateway] 管理页   http://127.0.0.1:{PORT}/")
+    print(f"[ferry-gateway] 接入地址 http://127.0.0.1:{PORT}/v1")
+    print(f"[ferry-gateway] 配置     {CONFIG_PATH}")
     yield
     await app.state.client.aclose()
 
