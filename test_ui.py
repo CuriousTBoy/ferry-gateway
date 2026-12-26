@@ -356,6 +356,14 @@ def run_suite(ds: str) -> int:
             check("页签：5 个 role=tabpanel 且 aria-labelledby 指回页签按钮",
                   len(aria["panels"]) == 5 and all(s["role"] == "tabpanel" and s["lb"] == "tabbtn-" + s["id"].replace("tab-", "") for s in aria["panels"]), str(aria["panels"])[:80])
             check("页签：roving tabindex（仅当前页签 tabindex=0）", sum(1 for t in aria["tabs"] if t["ti"] == "0") == 1 and sum(1 for t in aria["tabs"] if t["sel"] == "true") == 1)
+            lay = page.evaluate("""() => { const sb = document.querySelector('.sidebar').getBoundingClientRect();
+                const m = document.querySelector('main').getBoundingClientRect();
+                const bs = [...document.querySelectorAll('nav.tabs button')].map(b => { const r = b.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), r: Math.round(r.right), w: Math.round(r.width)}; });
+                return {sbW: Math.round(sb.width), sbLeft: Math.round(sb.left), mLeft: Math.round(m.left),
+                    sameX: bs.every(b => b.x === bs[0].x), down: bs.every((b, i) => i === 0 || b.y > bs[i - 1].y),
+                    fit: bs.every(b => b.r <= Math.round(sb.right))}; }""")
+            check("布局：桌面端菜单在左侧竖排、主内容位于菜单右侧",
+                  lay["sbLeft"] == 0 and lay["mLeft"] >= lay["sbW"] and lay["sameX"] and lay["down"] and lay["fit"], str(lay))
             check("toast：role=status aria-live=polite", aria["toast"]["role"] == "status" and aria["toast"]["live"] == "polite", str(aria["toast"]))
             tab(page, "channels")
             page.locator('nav.tabs button[data-tab="channels"]').focus()

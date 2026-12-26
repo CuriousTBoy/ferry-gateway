@@ -50,6 +50,7 @@ const scrollMem = {};
 let pendingStrategyScroll = null; // 进入策略页时待恢复的滚动位置：大列表分帧上屏完成后才够高度，届时补一次恢复
 
 const channelUi = {};             // cid -> { msg, kind }
+const channelCollapsed = {};      // cid -> true 表示渠道卡片收起
 const channelDraft = {};          // cid -> { name, prefix, base_url, api_key, enabled }
 let showChannelForm = false;
 let newChannel = emptyNewChannel();
@@ -145,6 +146,7 @@ function syncState(s) {
   for (const cid of Object.keys(modelUi)) if (!s.channels.some(c => c.id === cid)) delete modelUi[cid];
   for (const cid of Object.keys(channelDraft)) if (!s.channels.some(c => c.id === cid)) delete channelDraft[cid];
   for (const cid of Object.keys(channelUi)) if (!s.channels.some(c => c.id === cid)) delete channelUi[cid];
+  for (const cid of Object.keys(channelCollapsed)) if (!s.channels.some(c => c.id === cid)) delete channelCollapsed[cid];
   if (!strategy.dirty) strategy.order = [...((s.fallback && s.fallback.order) || [])];
   if (!modelChannel || !channelById(modelChannel)) modelChannel = pickDefaultModelChannel();
 }
@@ -351,7 +353,10 @@ function syncTopbarHeight() {
   if (!tb) return;
   let st = document.getElementById('dyn-metrics');
   if (!st) { st = document.createElement('style'); st.id = 'dyn-metrics'; document.head.appendChild(st); }
-  const css = `:root{--topbar-h:${tb.offsetHeight}px}`;
+  // 桌面端菜单是左侧竖栏，不占页面顶部粘性偏移；窄屏回退为顶部导航时才需要高度
+  const mobile = window.matchMedia && window.matchMedia('(max-width: 760px)').matches;
+  const h = mobile ? tb.offsetHeight : 0;
+  const css = `:root{--topbar-h:${h}px}`;
   if (st.textContent !== css) st.textContent = css; // 高度未变时不重写样式表，避免整页无谓的样式重算
 }
 
@@ -360,10 +365,11 @@ function channelCardHtml(ch) {
   const d = channelDraftOf(ch);
   const m = channelUi[ch.id] || { msg: '', kind: 'muted' };
   const dirty = channelDirty(ch);
+  const collapsed = !!channelCollapsed[ch.id];
   const cid = esc(ch.id);
   const keyPlaceholder = ch.hasKey ? `已配置 ${ch.keyHint}（留空表示不修改）` : '未配置，请粘贴 API Key';
   return `
-  <div class="card ch-card${dirty ? ' is-dirty' : ''}" data-card="${cid}">
+  <div class="card ch-card${dirty ? ' is-dirty' : ''}${collapsed ? ' is-collapsed' : ''}" data-card="${cid}">
     <div class="card-head">
       <h3><span>${esc(ch.name)}</span>
         <span class="badge ${ch.hasKey ? 'ok' : 'err'}">${ch.hasKey ? 'Key 已配置' : '未配置 Key'}</span>
@@ -372,8 +378,14 @@ function channelCardHtml(ch) {
         <span class="badge">已缓存 ${ch.availableModels.length} 个可用模型</span>
         <span class="badge warn" data-dirty ${dirty ? '' : 'hidden'}>未保存</span>
       </h3>
-      <label class="switch"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}><span>启用</span></label>
+      <div class="ch-head-actions">
+        <label class="switch"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}><span>启用</span></label>
+        <button type="button" class="ch-toggle" data-act="toggle-card" aria-expanded="${collapsed ? 'false' : 'true'}" aria-controls="ch-body-${cid}">
+          <span class="ch-chev" aria-hidden="true">▾</span><span data-toggle-label>${collapsed ? '展开' : '收起'}</span>
+        </button>
+      </div>
     </div>
+    <div class="ch-body" id="ch-body-${cid}" ${collapsed ? 'hidden' : ''}>
     <div class="grid">
       <div class="field"><label for="f-${cid}-name">名称</label><input id="f-${cid}-name" type="text" name="name" value="${esc(d.name)}" autocomplete="off"></div>
       <div class="field"><label for="f-${cid}-prefix">模型前缀<span class="hint-inline">调用时写成 前缀/模型id</span></label><input id="f-${cid}-prefix" type="text" name="prefix" value="${esc(d.prefix)}" autocomplete="off"></div>
@@ -393,6 +405,7 @@ function channelCardHtml(ch) {
       </div>
     </div>
     ${ch.availableFetchedAt ? `<div class="card-note">模型池缓存于 ${esc(fmtTime(ch.availableFetchedAt))}${ch.availableSourceUrl ? ' · 来源 ' + esc(ch.availableSourceUrl) : ''}</div>` : ''}
+    </div>
   </div>`;
 }
 function cardSig(ch) {
@@ -520,6 +533,20 @@ function refreshChannelDirtyUi(card, ch) {
   if (b) b.hidden = !dirty;
   updateTabDots();
 }
+function setChannelCollapsed(cid, collapsed) {
+  channelCollapsed[cid] = !!collapsed;
+  const card = $(`#tab-channels [data-card="${cssAttr(cid)}"]`);
+  if (!card) return;
+  card.classList.toggle('is-collapsed', !!collapsed);
+  const body = $('.ch-body', card);
+  if (body) body.hidden = !!collapsed;
+  const btn = $('[data-act="toggle-card"]', card);
+  if (btn) {
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const lbl = $('[data-toggle-label]', btn);
+    if (lbl) lbl.textContent = collapsed ? '展开' : '收起';
+  }
+}
 function readChannelFields(cid) {
   const ch = channelById(cid);
   const d = channelDraftOf(ch);
@@ -595,6 +622,7 @@ async function onChannelClick(e) {
   if (!card) return;
   const cid = card.dataset.card;
   if (!channelById(cid)) return;
+  if (act === 'toggle-card') { setChannelCollapsed(cid, !channelCollapsed[cid]); return; }
   if (act === 'save') { await saveChannel(t, cid); return; }
   if (act === 'test') { await testChannel(t, cid); return; }
   if (act === 'go-models') { modelChannel = cid; goto('models'); return; }
@@ -615,6 +643,7 @@ async function createChannel(btn) {
       newChannelMsg = '';
       newChannel = emptyNewChannel();
       await loadState();
+      channelCollapsed[created.id] = false;
       patchNewChannelForm();
       syncChannelCards();
       updateTabDots();
@@ -711,6 +740,7 @@ async function deleteChannel(btn, cid) {
       await api('/channels/' + encodeURIComponent(cid), { method: 'DELETE' });
       delete channelUi[cid];
       delete channelDraft[cid];
+      delete channelCollapsed[cid];
       delete modelUi[cid];
       if (modelChannel === cid) modelChannel = null;
       toast('渠道已删除');

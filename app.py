@@ -245,7 +245,7 @@ def _write_config_locked(cfg: dict) -> None:
 
 
 def _load_or_migrate_locked() -> dict:
-    """持锁调用：读盘/首次生成 + 补全迁移 + 必要时写回；返回配置（不做深拷贝）。"""
+    """持锁调用：读盘/首次生成 + 补全迁移 + 必要时写回；返回缓存快照（不做深拷贝）。"""
     cfg = _read_config_from_disk()
     changed = ensure_schema(cfg)
     if changed or not CONFIG_PATH.exists():
@@ -253,16 +253,20 @@ def _load_or_migrate_locked() -> dict:
     else:
         _CONFIG_CACHE["key"] = _stat_key()
         _CONFIG_CACHE["cfg"] = copy.deepcopy(cfg)
-    return cfg
+    return _CONFIG_CACHE["cfg"]
 
 
 def get_config() -> dict:
-    """只读入口：按 (inode, mtime_ns, size) 命中缓存；返回深拷贝，调用方不应直接改后写回。"""
+    """只读入口：按 (inode, mtime_ns, size) 命中缓存；返回只读快照（不做深拷贝）。
+
+    调用方不得修改返回值；需要修改请走 update_config（在锁内深拷贝后变更再写盘）。
+    并发请求持有的旧快照不会被后续配置更新修改，因为 update_config 只替换缓存指针。
+    """
     key = _stat_key()
     if key is not None and key == _CONFIG_CACHE["key"] and _CONFIG_CACHE["cfg"] is not None:
-        return copy.deepcopy(_CONFIG_CACHE["cfg"])
+        return _CONFIG_CACHE["cfg"]
     with _CONFIG_LOCK:
-        return copy.deepcopy(_load_or_migrate_locked())
+        return _load_or_migrate_locked()
 
 
 def update_config(mutator):
@@ -523,29 +527,42 @@ def fallback_candidates(cfg: dict, failed_ch: dict, failed_model: str) -> list[t
     cls = classify_model(failed_model)
     if cls not in FALLBACK_CLASSES:
         return []
-    order = list((cfg.get("fallback") or {}).get("order") or [])
+    order = (cfg.get("fallback") or {}).get("order") or []
     key0 = order_key(str(failed_ch.get("id")), failed_model)
-    if key0 not in order:
+    try:
+        start = order.index(key0) + 1
+    except (ValueError, AttributeError):
         return []
-    chans = {c.get("id"): c for c in cfg.get("channels", [])}
+    # 只对当前可参与切换的渠道建索引；用 set 做 O(1) 模型启用判断，避免大模型池下退化为 O(N²)。
+    eligible: dict[str, tuple[dict, set[str]]] = {}
+    for c in cfg.get("channels", []):
+        if not c or not c.get("enabled") or not c.get("api_key"):
+            continue
+        models = c.get("models") or []
+        if not models:
+            continue
+        eligible[str(c.get("id"))] = (c, set(models))
     out: list[tuple[dict, str]] = []
     seen: set[str] = set()
-    for k in order[order.index(key0) + 1:]:
+    cat_cache: dict[str, str] = {}
+    for k in order[start:]:
         pair = split_key(k)
         if not pair:
             continue
         cid, mid = pair
-        c = chans.get(cid)
-        if not c or not c.get("enabled") or not c.get("api_key"):
+        entry = eligible.get(cid)
+        if entry is None or mid not in entry[1]:
             continue
-        if mid not in c.get("models", []):
-            continue
-        if classify_model(mid) != cls:
+        mid_cls = cat_cache.get(mid)
+        if mid_cls is None:
+            mid_cls = classify_model(mid)
+            cat_cache[mid] = mid_cls
+        if mid_cls != cls:
             continue
         if k in seen:
             continue
         seen.add(k)
-        out.append((c, mid))
+        out.append((entry[0], mid))
     return out
 
 
@@ -795,11 +812,17 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
     requested_model = body["model"]
     stream = bool(body.get("stream"))
     attempts: list[tuple[dict, str]] = [(ch0, um0)]
-    if cfg.get("auto_fallback"):
-        attempts.extend(fallback_candidates(cfg, ch0, um0))
+    fallbacks_loaded = not cfg.get("auto_fallback")
+
+    def ensure_fallbacks() -> int:
+        """仅在确实需要切换时才展开候选：成功请求不为 fallback 候选付费。"""
+        nonlocal fallbacks_loaded
+        if not fallbacks_loaded:
+            attempts.extend(fallback_candidates(cfg, ch0, um0))
+            fallbacks_loaded = True
+        return len(attempts)
 
     client: httpx.AsyncClient = app.state.client
-    n = len(attempts)
     started = time.perf_counter()
     last_failure: tuple[int, str, bytes] | None = None
     tried: list[str] = []
@@ -807,7 +830,9 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
     def failure_json(message: str, code: str) -> bytes:
         return json.dumps({"error": {"message": message, "type": "upstream_error", "code": code}}, ensure_ascii=False).encode()
 
-    for idx, (ch, um) in enumerate(attempts):
+    idx = 0
+    while idx < len(attempts):
+        ch, um = attempts[idx]
         if idx > 0 and time.perf_counter() - started > FALLBACK_BUDGET:
             break
         switched = idx > 0
@@ -845,6 +870,7 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
             last_failure = (504, "application/json", failure_json(msg, "gateway_timeout"))
             if idx == 0:
                 return _error_response(protocol, 504, msg)
+            idx += 1
             continue  # 候选连接超时：继续下一个候选
         except httpx.HTTPError as exc:
             log_usage({**logbase, "stream": stream, "status": 502, "ms": int((time.perf_counter() - t0) * 1000),
@@ -854,6 +880,7 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
             last_failure = (502, "application/json", failure_json(msg, "gateway_error"))
             if idx == 0:
                 return _error_response(protocol, 502, msg)
+            idx += 1
             continue  # 候选连接失败：继续下一个候选
 
         ct = resp.headers.get("content-type", "")
@@ -867,13 +894,14 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
                 it, first, sniffed = await _peek_first_event(resp, SNIFF_TIMEOUT)
                 if sniffed:
                     is_err, snippet = _parse_first_sse_event(first)
-                    if is_err and _body_quota_hit(snippet) and idx < n - 1:
+                    if is_err and _body_quota_hit(snippet) and idx < ensure_fallbacks() - 1:
                         await resp.aclose()
                         log_usage({**logbase, "stream": True, "status": 200, "ms": int((time.perf_counter() - t0) * 1000),
                                    "error": "quota_exhausted", "sniffed": True})
                         tried.append(label)
                         last_failure = (402, "application/json",
                                         failure_json("上游以 200 返回额度耗尽错误", "quota_exhausted"))
+                        idx += 1
                         continue
                 return _stream_response(resp, it=it, prefetch=first, media=media, t0=t0, logbase=logbase,
                                         extra_headers=extra)
@@ -886,15 +914,17 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
                     parsed = json.loads(raw)
                 except Exception:
                     parsed = None
-            if idx < n - 1 and parsed is not None:
+            if parsed is not None:
                 err_obj = extract_error_payload(parsed)
                 if err_obj is not None and _body_quota_hit(
                         json.dumps({"error": err_obj}, ensure_ascii=False).encode("utf-8")):
-                    log_usage({**logbase, "stream": False, "status": 200, "ms": int((time.perf_counter() - t0) * 1000),
-                               "error": "quota_exhausted", "sniffed": True})
-                    tried.append(label)
-                    last_failure = (402, "application/json", raw)
-                    continue
+                    if idx < ensure_fallbacks() - 1:
+                        log_usage({**logbase, "stream": False, "status": 200, "ms": int((time.perf_counter() - t0) * 1000),
+                                   "error": "quota_exhausted", "sniffed": True})
+                        tried.append(label)
+                        last_failure = (402, "application/json", raw)
+                        idx += 1
+                        continue
             acc: dict = {}
             if parsed is not None:
                 _dig_usage(parsed, acc)
@@ -911,7 +941,8 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
                    "error": "quota_exhausted" if quota else "upstream_error"})
         tried.append(label)
         last_failure = (resp.status_code, media, raw)
-        if quota and idx < n - 1:
+        if quota and idx < ensure_fallbacks() - 1:
+            idx += 1
             continue  # 额度类失败：换下一个候选
         return Response(content=raw, status_code=resp.status_code, media_type=media)
 

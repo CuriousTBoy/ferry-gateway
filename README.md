@@ -97,7 +97,7 @@ python -m venv .venv
 ## 安全边界
 
 - 渠道 Key 与网关 Key 只写入 `data/config.json`。首次启动/首次保存时把 `data/` 目录 ACL 一次性收紧为仅当前用户（Windows `icacls /inheritance:r`，POSIX `0700`），并收紧目录内已有文件；之后写入的临时文件、配置文件、用量日志都继承该目录权限，新文件原子替换后不会回退为可被其他用户读取。
-- 配置写入流程：线程锁内「读最新盘上配置 → 变更 → 规范化 → 写 tmp → 备份 `config.json.bak` → 原子替换 → 更新缓存」，并发保存不丢更新；`get_config()` 每次按 `(inode, mtime_ns, size)` 校验缓存，手动改 `config.json` 后下一次请求即生效。
+- 配置写入流程：线程锁内「读最新盘上配置 → 变更 → 规范化 → 写 tmp → 备份 `config.json.bak` → 原子替换 → 更新缓存」，并发保存不丢更新；`get_config()` 每次按 `(inode, mtime_ns, size)` 校验缓存并返回只读快照（调用方不得修改，写入统一走 `update_config`），手动改 `config.json` 后下一次请求即生效。
 - 配置损坏（无法解析 JSON）时管理接口与网关接口都返回 503，并提示用同目录 `config.json.bak` 恢复。
 - 渠道 Key 只以 `hasKey` 与末四位指纹（如 `…1234`）返回；日志与错误消息不含 Key。网关 Key 按上文本机页面需要返回明文。
 - 管理接口只接受本机回环地址与本机 Host 名（`127.0.0.1`、`localhost`、`::1`）；写接口要求自定义头 `X-Gateway-Admin: 1`（浏览器跨站请求会触发预检而被拦下）。
@@ -106,12 +106,12 @@ python -m venv .venv
 ## 测试
 
 ```powershell
-.venv\Scripts\python.exe test_smoke.py   # 后端全链路冒烟：61 项断言
+.venv\Scripts\python.exe test_smoke.py   # 后端全链路冒烟：64 项断言
 .venv\Scripts\python.exe test_ui.py      # 管理页 UI 验收（Playwright）：依次跑 A、B 两套数据集
 .venv\Scripts\python.exe test_ui.py A    # 只跑 A（接近真实：2 渠道 175 模型）；B 为压力集（564 个已启用模型）
 ```
 
-`test_smoke.py` 用本地 mock 上游跑全链路（不访问外网、不需要真实 Key、使用临时数据目录，不动真实 `data/`）。共 61 项断言，覆盖：首次启动生成网关 Key、`fallback.order` 自动生成、管理头与 Host 校验（CSRF）、渠道保存与 Key 不回显、测试连接缓存 `available_models` 与分类、`/v1/models`、chat/messages 的流式与非流式透传、错误分支、402 额度沿顺序表切换、`max_tokens 4020` 不误判、顺序表保存规范化（悬空项剔除/缺失追加）、preview 与真实切换一致、200 流内首帧（OpenAI 与 Anthropic `event: error`）嗅探切换、新增/校验/删除自定义渠道与级联、坏候选连接失败继续下一个、透传模型与 vision/开关边界、HTTP 与线程级并发写不丢更新、外部改配置热生效、配置损坏 503 与 `.bak` 恢复、保存耗时中位数、文件 ACL 仅当前用户、用量日志尾读与轮转、旧配置迁移（子进程 + 迁移前备份）、网关 Key 轮换，以及管理页静态路由（`/` 引用 `ui/app.css`、`ui/app.js`，CSS/JS 内容类型与关键符号）。
+`test_smoke.py` 用本地 mock 上游跑全链路（不访问外网、不需要真实 Key、使用临时数据目录，不动真实 `data/`）。共 64 项断言，覆盖：首次启动生成网关 Key、`fallback.order` 自动生成、管理头与 Host 校验（CSRF）、渠道保存与 Key 不回显、测试连接缓存 `available_models` 与分类、`/v1/models`、chat/messages 的流式与非流式透传、错误分支、402 额度沿顺序表切换、`max_tokens 4020` 不误判、顺序表保存规范化（悬空项剔除/缺失追加）、preview 与真实切换一致、200 流内首帧（OpenAI 与 Anthropic `event: error`）嗅探切换、新增/校验/删除自定义渠道与级联、坏候选连接失败继续下一个、透传模型与 vision/开关边界、HTTP 与线程级并发写不丢更新、配置只读快照隔离（更新配置不修改在途请求持有的旧快照）、成功请求不预计算 fallback 候选（仅额度失败时按需展开）、外部改配置热生效、配置损坏 503 与 `.bak` 恢复、保存耗时中位数、文件 ACL 仅当前用户、用量日志尾读与轮转、旧配置迁移（子进程 + 迁移前备份）、网关 Key 轮换，以及管理页静态路由（`/` 引用 `ui/app.css`、`ui/app.js`，CSS/JS 内容类型与关键符号）。
 
 `test_ui.py` 需要 Playwright（Chromium）与 `app.py` 同环境的依赖；同样使用隔离的临时数据目录和随机端口，不读写真实 `data/`、不触碰 18901 服务。覆盖两套数据集（A 121 项、B 52 项断言）：对比度与热区（≥32px）、表单 label 关联、页签 `role=tablist/tab/tabpanel` 与方向键/Home/End、渠道草稿保真与局部更新、保存/移动后焦点归还、防重入（双击只发一次请求）、预览策略（只在保存后刷新，不随移动发请求）、切换策略两种视图与「按渠道」分组折叠/移动、hash 路由与刷新保位、脏保护、长列表分帧上屏与滚动恢复、移动端 375 无横向溢出、三态（首屏失败重试、用量骨架）、网关示例动态生成、性能预算（页签切换、移动行、视图切换、搜索逐键）与整轮 `CLS=0`、`longtask=0`、无控制台错误；结束时把改后截图写入本地 `docs/ui-audit/shots-after/`（仅本机，不入库）。审计过程材料（探针脚本、基线/复测 JSON、改前改后截图）只保留在本机 `docs/`，已由 `.gitignore` 整体排除。
 

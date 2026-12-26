@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light">
 <title>渡口 · 本地 AI 网关</title>
 <link rel="stylesheet" href="ui/app.css">
 </head>
 <body>
 <button type="button" class="skip-link" id="skipLink">跳到主要内容</button>
 
-<div class="topbar" id="topbar">
+<aside class="sidebar" id="topbar" aria-label="管理页侧栏">
   <header class="app-header">
     <div class="brand">渡口 <span class="ver">Ferry v2</span></div>
-    <div class="addr" id="listenHint"></div>
+    <div class="addr" id="listenHint">管理页加载中… · 仅本机可访问</div>
   </header>
   <nav class="tabs" role="tablist" aria-label="管理页导航">
     <button type="button" role="tab" id="tabbtn-channels" data-tab="channels" aria-controls="tab-channels" aria-selected="true" tabindex="0" class="active">渠道</button>
@@ -22,7 +22,7 @@
     <button type="button" role="tab" id="tabbtn-gateway" data-tab="gateway" aria-controls="tab-gateway" aria-selected="false" tabindex="-1">网关</button>
     <button type="button" role="tab" id="tabbtn-usage" data-tab="usage" aria-controls="tab-usage" aria-selected="false" tabindex="-1">用量</button>
   </nav>
-</div>
+</aside>
 
 <main id="main" tabindex="-1">
   <section id="tab-channels" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-channels" tabindex="0"></section>
