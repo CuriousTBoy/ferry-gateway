@@ -43,7 +43,7 @@ python -m venv .venv
 - `app.py` 提供只读静态路由：`GET /`（`ui/index.html`）、`GET /ui/app.css`、`GET /ui/app.js`，均带 `Cache-Control: no-cache`，升级后刷新即生效，不需要清缓存。
 - **hash 路由**：`#/channels`、`#/models/<渠道id>`、`#/strategy?view=channel|model`、`#/gateway`、`#/usage`。刷新、后退、把地址发给别人都会停在同一页签；非法/缺省路由替换为 `#/channels`；有未保存草稿时关闭页面会触发浏览器的离开确认。
 - 字体：正文栈 `Segoe UI Variable Text → Segoe UI → system-ui → … → PingFang SC → Noto Sans SC → Microsoft YaHei UI`，代码/模型 id 栈 `Cascadia Mono → Cascadia Code → Consolas → …`；表单控件 `font: inherit`（不再回退到 Arial），计数/耗时/tokens 用 `tabular-nums` 对齐。
-- 旧版单文件页面仅在本机 `docs/` 下归档作对照（`docs/` 整体不纳入版本库，不再被服务加载）。
+- 旧版单文件页面归档在 `D:\Documents\项目文档\ferry-gateway\`（不纳入版本库，不再被服务加载）；`test_ui.py` 的截图输出默认写到 `D:\Documents\产出\ferry-gateway\ui-audit\shots-after`，可用环境变量 `FERRY_UI_SHOTS` 覆盖。
 
 ## 额度耗尽自动切换
 

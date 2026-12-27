@@ -21,7 +21,7 @@ import traceback
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent
-SHOTS = PROJECT / "docs" / "ui-audit" / "shots-after"
+SHOTS = Path(os.getenv("FERRY_UI_SHOTS", r"D:\Documents\产出\ferry-gateway\ui-audit\shots-after"))
 
 
 def free_port() -> int:
