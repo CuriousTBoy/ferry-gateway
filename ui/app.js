@@ -50,6 +50,7 @@ const scrollMem = {};
 let pendingStrategyScroll = null; // 进入策略页时待恢复的滚动位置：大列表分帧上屏完成后才够高度，届时补一次恢复
 
 const channelUi = {};             // cid -> { msg, kind }
+const channelCollapsed = {};      // cid -> true 表示渠道卡片收起
 const channelDraft = {};          // cid -> { name, prefix, base_url, api_key, enabled }
 let showChannelForm = false;
 let newChannel = emptyNewChannel();
@@ -76,6 +77,58 @@ function labelForKey(k) {
 function pickDefaultModelChannel() {
   if (!state || !state.channels.length) return null;
   return (state.channels.find(c => c.hasKey) || state.channels[0]).id || null;
+}
+/* 本机桥判定：只看 Base URL 主机是否回环，不依赖渠道 ID 或名称；未来任意本机 Provider 渠道都自动适配 */
+function isLoopbackUrl(url) {
+  try {
+    const u = new URL(String(url || ''));
+    const h = String(u.hostname || '').toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+  } catch (_) { return false; }
+}
+function isLocalBridgeChannel(ch) { return !!ch && isLoopbackUrl(ch.base_url); }
+function hasAuthoritativePool(ch) { return !!ch && !!ch.availableFetchedAt; }
+function invalidModelsOf(ch) {
+  if (!ch || !hasAuthoritativePool(ch)) return [];
+  const avail = new Set(ch.availableModels || []);
+  return (ch.models || []).filter(m => !avail.has(m));
+}
+function bridgeOrigin(ch) {
+  try { return new URL(String(ch.base_url)).origin + '/#/models'; }
+  catch (_) { return 'http://127.0.0.1:18600/#/models'; }
+}
+function channelNoticeHtml(ch) {
+  if (!ch) return '';
+  const models = ch.models || [];
+  const avail = ch.availableModels || [];
+  const loop = isLocalBridgeChannel(ch);
+  const missing = invalidModelsOf(ch);
+  if (missing.length) {
+    const names = missing.map(m => `<code class="inline">${esc(ch.prefix + '/' + m)}</code>`).join('、');
+    return `<div class="notice warn" data-local-notice="invalid"><span class="notice-text">已启用模型中有 ${missing.length} 个不在最新模型池：${names}；可能已在本地桥取消对外或客户端下线。清理只移除本渠道失效的启用模型并同步切换顺序，不改动栈桥配置。</span><button type="button" class="btn sm" data-act="clean-invalid">清理失效模型</button></div>`;
+  }
+  if (models.length === 0 && avail.length > 0) {
+    const lead = loop ? `已拉取 ${avail.length} 个模型但尚未启用` : `已缓存 ${avail.length} 个可用模型但尚未启用`;
+    return `<div class="notice warn" data-local-notice="passthrough"><span class="notice-text">${lead}：当前为空模型清单透传模式，不参与额度耗尽自动切换。${loop ? '请到「模型」页勾选并保存要启用的模型。' : ''}</span><button type="button" class="btn sm" data-act="go-models">去模型页启用</button></div>`;
+  }
+  if (loop && models.length === 0 && avail.length === 0) {
+    return `<div class="notice" data-local-notice="empty"><span class="notice-text">本机桥当前尚未对外任何模型（或尚未拉取模型池）。请先到栈桥「模型」页勾选要对外模型并保存，再回来点「测试连接并拉取模型」。</span><span class="notice-actions"><button type="button" class="btn sm" data-act="open-bridge" data-url="${esc(bridgeOrigin(ch))}">打开栈桥</button><button type="button" class="btn sm" data-act="test">测试连接并拉取模型</button></span></div>`;
+  }
+  return '';
+}
+function modelNoticeHtml(ch) {
+  if (!ch) return '';
+  const missing = invalidModelsOf(ch);
+  const loop = isLocalBridgeChannel(ch);
+  const avail = ch.availableModels || [];
+  if (missing.length) {
+    const names = missing.map(m => `<code class="inline">${esc(ch.prefix + '/' + m)}</code>`).join('、');
+    return `<div class="notice warn" data-local-notice="invalid"><span class="notice-text">已启用模型中有 ${missing.length} 个不在最新模型池：${names}；可能已在本地桥取消对外或客户端下线。清理只移除本渠道失效的启用模型并同步切换顺序，不改动栈桥配置。</span><button type="button" class="btn sm" data-act="clean-invalid">清理失效模型</button></div>`;
+  }
+  if (loop && avail.length === 0 && (ch.models || []).length === 0) {
+    return `<div class="notice" data-local-notice="empty"><span class="notice-text">本机桥当前尚未对外任何模型：请先在栈桥「模型」页勾选并保存，再回来点「刷新模型列表」。</span><button type="button" class="btn sm" data-act="open-bridge" data-url="${esc(bridgeOrigin(ch))}">打开栈桥</button></div>`;
+  }
+  return '';
 }
 function ensureModelUi(ch) {
   let ui = modelUi[ch.id];
@@ -145,6 +198,7 @@ function syncState(s) {
   for (const cid of Object.keys(modelUi)) if (!s.channels.some(c => c.id === cid)) delete modelUi[cid];
   for (const cid of Object.keys(channelDraft)) if (!s.channels.some(c => c.id === cid)) delete channelDraft[cid];
   for (const cid of Object.keys(channelUi)) if (!s.channels.some(c => c.id === cid)) delete channelUi[cid];
+  for (const cid of Object.keys(channelCollapsed)) if (!s.channels.some(c => c.id === cid)) delete channelCollapsed[cid];
   if (!strategy.dirty) strategy.order = [...((s.fallback && s.fallback.order) || [])];
   if (!modelChannel || !channelById(modelChannel)) modelChannel = pickDefaultModelChannel();
 }
@@ -351,7 +405,10 @@ function syncTopbarHeight() {
   if (!tb) return;
   let st = document.getElementById('dyn-metrics');
   if (!st) { st = document.createElement('style'); st.id = 'dyn-metrics'; document.head.appendChild(st); }
-  const css = `:root{--topbar-h:${tb.offsetHeight}px}`;
+  // 桌面端菜单是左侧竖栏，不占页面顶部粘性偏移；窄屏回退为顶部导航时才需要高度
+  const mobile = window.matchMedia && window.matchMedia('(max-width: 760px)').matches;
+  const h = mobile ? tb.offsetHeight : 0;
+  const css = `:root{--topbar-h:${h}px}`;
   if (st.textContent !== css) st.textContent = css; // 高度未变时不重写样式表，避免整页无谓的样式重算
 }
 
@@ -360,26 +417,35 @@ function channelCardHtml(ch) {
   const d = channelDraftOf(ch);
   const m = channelUi[ch.id] || { msg: '', kind: 'muted' };
   const dirty = channelDirty(ch);
+  const collapsed = !!channelCollapsed[ch.id];
   const cid = esc(ch.id);
   const keyPlaceholder = ch.hasKey ? `已配置 ${ch.keyHint}（留空表示不修改）` : '未配置，请粘贴 API Key';
   return `
-  <div class="card ch-card${dirty ? ' is-dirty' : ''}" data-card="${cid}">
+  <div class="card ch-card${dirty ? ' is-dirty' : ''}${collapsed ? ' is-collapsed' : ''}" data-card="${cid}">
     <div class="card-head">
       <h3><span>${esc(ch.name)}</span>
+        ${isLocalBridgeChannel(ch) ? '<span class="badge ok" title="Base URL 指向本机回环地址，作为本机模型桥渠道">本机桥</span>' : ''}
         <span class="badge ${ch.hasKey ? 'ok' : 'err'}">${ch.hasKey ? 'Key 已配置' : '未配置 Key'}</span>
         <span class="badge ${ch.enabled ? 'ok' : ''}">${ch.enabled ? '已启用' : '已停用'}</span>
         <span class="badge">已启用 ${ch.models.length} 个模型</span>
         <span class="badge">已缓存 ${ch.availableModels.length} 个可用模型</span>
         <span class="badge warn" data-dirty ${dirty ? '' : 'hidden'}>未保存</span>
       </h3>
-      <label class="switch"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}><span>启用</span></label>
+      <div class="ch-head-actions">
+        <label class="switch"><input type="checkbox" name="enabled" ${d.enabled ? 'checked' : ''}><span>启用</span></label>
+        <button type="button" class="ch-toggle" data-act="toggle-card" aria-expanded="${collapsed ? 'false' : 'true'}" aria-controls="ch-body-${cid}">
+          <span class="ch-chev" aria-hidden="true">▾</span><span data-toggle-label>${collapsed ? '展开' : '收起'}</span>
+        </button>
+      </div>
     </div>
+    <div class="ch-body" id="ch-body-${cid}" ${collapsed ? 'hidden' : ''}>
     <div class="grid">
       <div class="field"><label for="f-${cid}-name">名称</label><input id="f-${cid}-name" type="text" name="name" value="${esc(d.name)}" autocomplete="off"></div>
       <div class="field"><label for="f-${cid}-prefix">模型前缀<span class="hint-inline">调用时写成 前缀/模型id</span></label><input id="f-${cid}-prefix" type="text" name="prefix" value="${esc(d.prefix)}" autocomplete="off"></div>
       <div class="field full"><label for="f-${cid}-url">Base URL</label><input id="f-${cid}-url" type="text" name="base_url" value="${esc(d.base_url)}" autocomplete="off"></div>
       <div class="field full"><label for="f-${cid}-key">API Key</label><input id="f-${cid}-key" type="password" name="api_key" autocomplete="off" placeholder="${esc(keyPlaceholder)}" value="${esc(d.api_key)}"></div>
     </div>
+    ${channelNoticeHtml(ch)}
     <div class="actions-row">
       <div class="actions-main">
         <button type="button" class="btn primary" data-act="save">保存</button>
@@ -393,12 +459,13 @@ function channelCardHtml(ch) {
       </div>
     </div>
     ${ch.availableFetchedAt ? `<div class="card-note">模型池缓存于 ${esc(fmtTime(ch.availableFetchedAt))}${ch.availableSourceUrl ? ' · 来源 ' + esc(ch.availableSourceUrl) : ''}</div>` : ''}
+    </div>
   </div>`;
 }
 function cardSig(ch) {
   const d = channelDraftOf(ch);
   const m = channelUi[ch.id] || { msg: '', kind: 'muted' };
-  return JSON.stringify([ch.name, ch.prefix, ch.base_url, ch.hasKey, ch.keyHint, ch.enabled, ch.models.length, ch.availableModels.length,
+  return JSON.stringify([ch.name, ch.prefix, ch.base_url, ch.hasKey, ch.keyHint, ch.enabled, (ch.models || []).join('|'), (ch.availableModels || []).join('|'),
     ch.availableFetchedAt, ch.availableSourceUrl, d.name, d.prefix, d.base_url, d.api_key, d.enabled, m.msg, m.kind]);
 }
 function newChannelFormHtml() {
@@ -520,6 +587,20 @@ function refreshChannelDirtyUi(card, ch) {
   if (b) b.hidden = !dirty;
   updateTabDots();
 }
+function setChannelCollapsed(cid, collapsed) {
+  channelCollapsed[cid] = !!collapsed;
+  const card = $(`#tab-channels [data-card="${cssAttr(cid)}"]`);
+  if (!card) return;
+  card.classList.toggle('is-collapsed', !!collapsed);
+  const body = $('.ch-body', card);
+  if (body) body.hidden = !!collapsed;
+  const btn = $('[data-act="toggle-card"]', card);
+  if (btn) {
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const lbl = $('[data-toggle-label]', btn);
+    if (lbl) lbl.textContent = collapsed ? '展开' : '收起';
+  }
+}
 function readChannelFields(cid) {
   const ch = channelById(cid);
   const d = channelDraftOf(ch);
@@ -595,9 +676,20 @@ async function onChannelClick(e) {
   if (!card) return;
   const cid = card.dataset.card;
   if (!channelById(cid)) return;
+  if (act === 'toggle-card') { setChannelCollapsed(cid, !channelCollapsed[cid]); return; }
   if (act === 'save') { await saveChannel(t, cid); return; }
   if (act === 'test') { await testChannel(t, cid); return; }
   if (act === 'go-models') { modelChannel = cid; goto('models'); return; }
+  if (act === 'open-bridge') { const u = t.dataset.url; if (u) window.open(u, '_blank', 'noopener'); return; }
+  if (act === 'clean-invalid') {
+    const ch = channelById(cid);
+    if (!ch) return;
+    await runAction(t, async () => {
+      try { await cleanInvalidModels(ch); }
+      catch (err) { channelUi[cid] = { msg: err.message, kind: 'err' }; patchChannelCard(cid, { focusAct: 'test' }); }
+    });
+    return;
+  }
   if (act === 'clear') { await clearChannelKey(t, cid); return; }
   if (act === 'delete') { await deleteChannel(t, cid); return; }
 }
@@ -615,6 +707,7 @@ async function createChannel(btn) {
       newChannelMsg = '';
       newChannel = emptyNewChannel();
       await loadState();
+      channelCollapsed[created.id] = false;
       patchNewChannelForm();
       syncChannelCards();
       updateTabDots();
@@ -711,6 +804,7 @@ async function deleteChannel(btn, cid) {
       await api('/channels/' + encodeURIComponent(cid), { method: 'DELETE' });
       delete channelUi[cid];
       delete channelDraft[cid];
+      delete channelCollapsed[cid];
       delete modelUi[cid];
       if (modelChannel === cid) modelChannel = null;
       toast('渠道已删除');
@@ -728,7 +822,8 @@ async function deleteChannel(btn, cid) {
 
 /* ============================================================ 7. 模型页 */
 function modelBadgesHtml(ch, ui) {
-  return `<span class="badge">前缀 ${esc(ch.prefix)}</span>
+  return `${isLocalBridgeChannel(ch) ? '<span class="badge ok" title="Base URL 指向本机回环地址">本机桥</span>' : ''}
+    <span class="badge">前缀 ${esc(ch.prefix)}</span>
     <span class="badge ${ch.hasKey ? 'ok' : 'err'}">${ch.hasKey ? 'Key 已配置' : '未配置 Key'}</span>
     <span class="badge warn" data-dirty ${ui.dirty ? '' : 'hidden'}>未保存</span>`;
 }
@@ -752,12 +847,13 @@ function renderModels() {
     const cu = ensureModelUi(c);
     const total = poolOf(c, cu).length;
     const on = c.id === ch.id;
-    return `<button type="button" class="ch-btn ${on ? 'active' : ''}" data-ch="${esc(c.id)}" aria-pressed="${on}">${esc(c.name)}<span data-ch-count="${esc(c.id)}">${cu.checked.size}/${total}</span></button>`;
+    return `<button type="button" class="ch-btn ${on ? 'active' : ''}" data-ch="${esc(c.id)}" aria-pressed="${on}">${esc(c.name)}${isLocalBridgeChannel(c) ? ' · 本机桥' : ''}<span data-ch-count="${esc(c.id)}">${cu.checked.size}/${total}</span></button>`;
   }).join('');
   const fetchInfo = ch.availableFetchedAt ? `模型池更新于 ${esc(fmtTime(ch.availableFetchedAt))}` : '尚未拉取模型列表';
   sec.innerHTML = `
     <div class="page-head"><div><h2>模型</h2><p class="page-sub">只管勾选：选择渠道，勾选要启用的模型并保存。已启用的模型才会被调用并参与额度耗尽自动切换。</p></div></div>
     <div class="ch-bar">${bar}</div>
+    ${modelNoticeHtml(ch)}
     <div class="card" data-models-card="${esc(ch.id)}">
       <div class="card-head">
         <h3><span>${esc(ch.name)}</span><span data-badges>${modelBadgesHtml(ch, ui)}</span></h3>
@@ -809,9 +905,15 @@ function renderModels() {
 function patchPassthrough(ch) {
   const box = $('[data-models-card] [data-passthrough]');
   if (!box) return;
-  box.innerHTML = ((ch.models || []).length === 0 && ch.hasKey)
-    ? '<div class="notice" data-passthrough-notice><span class="notice-text">当前未启用任何模型：该渠道处于透传模式——带此前缀的任意模型 id 都可直接调用，但不参与额度耗尽自动切换。勾选并保存后才会作为正式启用模型参与切换。</span></div>'
-    : '';
+  if (!(ch.hasKey) || (ch.models || []).length > 0) { box.innerHTML = ''; return; }
+  const avail = (ch.availableModels || []).length;
+  if (avail > 0) {
+    box.innerHTML = `<div class="notice warn" data-passthrough-notice><span class="notice-text">已拉取 ${avail} 个模型但尚未启用：当前为空模型清单透传模式——带此前缀的任意模型 id 都可直接调用，但不参与额度耗尽自动切换。请勾选模型后点「保存已启用模型」。</span></div>`;
+  } else if (isLocalBridgeChannel(ch)) {
+    box.innerHTML = `<div class="notice" data-passthrough-notice><span class="notice-text">本机桥当前尚未对外任何模型：请先到栈桥「模型」页勾选要对外模型并保存，再回来点「刷新模型列表」；空模型清单模式下带此前缀的任意模型 id 会透传，但不参与额度耗尽自动切换。</span><button type="button" class="btn sm" data-act="open-bridge" data-url="${esc(bridgeOrigin(ch))}">打开栈桥</button></div>`;
+  } else {
+    box.innerHTML = `<div class="notice" data-passthrough-notice><span class="notice-text">当前未启用任何模型：该渠道处于透传模式——带此前缀的任意模型 id 都可直接调用，但不参与额度耗尽自动切换。勾选并保存后才会作为正式启用模型参与切换。</span></div>`;
+  }
 }
 function visibleModels(ch, ui) {
   const pool = poolOf(ch, ui);
@@ -930,9 +1032,17 @@ async function onModelsClick(e) {
   if (!t || !sec.contains(t)) return;
   const act = t.dataset.act;
   if (act === 'goto-channels') { goto('channels'); return; }
+  if (act === 'open-bridge') { const u = t.dataset.url; if (u) window.open(u, '_blank', 'noopener'); return; }
   const ch = channelById(modelChannel);
   if (!ch) return;
   const ui = ensureModelUi(ch);
+  if (act === 'clean-invalid') {
+    await runAction(t, async () => {
+      try { await cleanInvalidModels(ch); }
+      catch (err) { ui.msg = err.message; ui.kind = 'err'; setModelMsg(ui); }
+    });
+    return;
+  }
   if (act === 'cat') { ui.cat = t.dataset.cat; renderModelArea(ch, ui, { keepFocus: true }); return; }
   if (act === 'all') { visibleModels(ch, ui).base.forEach(m => ui.checked.add(m)); renderModelArea(ch, ui, { keepScroll: true }); return; }
   if (act === 'none') { visibleModels(ch, ui).base.forEach(m => ui.checked.delete(m)); renderModelArea(ch, ui, { keepScroll: true }); return; }
@@ -1007,6 +1117,42 @@ function addManualModel(ch, ui) {
       renderModelArea(live, liveUi, { keepScroll: true });
     } catch (_) { /* 分类失败不影响添加 */ }
   })();
+}
+/* 失效模型清理：只清理渡口自己的 channel.models（PUT 模型接口），不修改栈桥本地桥配置；保存后既有逻辑自动同步 fallback.order */
+async function cleanInvalidModels(ch) {
+  const missing = invalidModelsOf(ch);
+  if (!missing.length) { toast('没有失效模型需要清理'); return; }
+  const names = missing.map(m => `${ch.prefix}/${m}`);
+  const ok = await confirmDlg({
+    title: `清理 ${missing.length} 个失效模型？`,
+    text: `以下已启用模型不在最新模型池中：\n${names.join('、')}\n\n将只从渠道「${ch.name}」的已启用模型中移除它们，并同步切换顺序；不会改动栈桥本地桥配置，也不会删除渠道或其它可用模型。`,
+    okText: '清理失效模型',
+    danger: true,
+  });
+  if (!ok) return;
+  const remaining = (ch.models || []).filter(m => !missing.includes(m));
+  const r = await api(`/channels/${encodeURIComponent(ch.id)}/models`, { method: 'PUT', body: JSON.stringify({ models: remaining }) });
+  state.channels = state.channels.map(c => c.id === ch.id ? r.channel : c);
+  state.fallback = r.fallback;
+  if (!strategy.dirty) strategy.order = [...r.fallback.order];
+  const liveUi = modelUi[ch.id];
+  if (liveUi) {
+    liveUi.checked = new Set(r.channel.models || []);
+    liveUi.dirty = false;
+    liveUi.msg = `已清理 ${missing.length} 个失效模型，切换顺序已同步`;
+    liveUi.kind = 'ok';
+  }
+  channelUi[ch.id] = { msg: `已清理 ${missing.length} 个失效模型`, kind: 'ok' };
+  toast(`已清理 ${missing.length} 个失效模型`);
+  if (activeTab === 'channels') {
+    syncChannelCards();
+    patchChannelCard(ch.id, { focusAct: 'test' });
+  } else if (activeTab === 'models' && modelChannel === ch.id) {
+    renderModels();
+  } else {
+    syncChannelCards();
+  }
+  updateTabDots();
 }
 async function saveModels(ch, ui) {
   const pool = poolOf(ch, ui);
@@ -1622,6 +1768,7 @@ function renderGateway() {
   const exOpenai = `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${key}")\nresp = client.chat.completions.create(\n    model="${modelExample}",\n    messages=[{"role": "user", "content": "你好"}],\n    stream=True,\n)`;
   const exClaude = `$env:ANTHROPIC_BASE_URL = "${base}"\n$env:ANTHROPIC_AUTH_TOKEN = "${key}"\nclaude --model "${modelExample}"`;
   const exCurl = `curl.exe ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" \\\n  -d '{"model":"${modelExample}","messages":[{"role":"user","content":"你好"}]}'`;
+  const exTrae = `Trae CN：设置 → 模型 → 添加模型 → 自定义模型\nAPI 格式：OpenAI Chat Completions\n请求地址：${base}/v1\n模型 ID：${modelExample}\nAPI Key：渡口网关 Key（上方「网关 Key」，点显示/复制）\n\n说明：Trae 是渡口的下游消费方，不是渡口渠道；Trae 内置模型不在此管理。`;
   sec.innerHTML = `
     <div class="page-head"><div><h2>网关</h2><p class="page-sub">把接入地址与网关 Key 填进客户端，即可通过本服务调用已启用的模型。</p></div></div>
     ${demo ? '' : '<div class="notice warn"><span class="notice-text">当前还没有可用的示例模型：请先到「渠道」页配置 API Key，并在「模型」页勾选保存至少一个已启用模型。</span><button type="button" class="btn sm" data-act="goto-channels">去渠道页</button></div>'}
@@ -1652,6 +1799,10 @@ function renderGateway() {
       <div class="code-block">
         <div class="code-head"><span class="code-label">curl（Windows 自带 curl.exe）</span><button type="button" class="btn sm" data-copy="${esc(exCurl)}">复制</button></div>
         <pre>${esc(exCurl)}</pre>
+      </div>
+      <div class="code-block">
+        <div class="code-head"><span class="code-label">Trae CN（自定义模型，经渡口接入）</span><button type="button" class="btn sm" data-copy="${esc(exTrae)}">复制</button></div>
+        <pre>${esc(exTrae)}</pre>
       </div>
     </div>`;
   sec.onclick = onGatewayClick;

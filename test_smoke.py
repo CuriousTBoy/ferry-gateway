@@ -371,6 +371,41 @@ def main() -> int:
                 list(ex.map(bump, [25] * 8))
             cfg_now = gateway.get_config()
             check("多线程并发 update_config 200 次增量无丢失", cfg_now.get("_counter") == 200, str(cfg_now.get("_counter")))
+
+            snap_before = gateway.get_config()
+            snap_same = gateway.get_config()
+            old_auto = snap_before.get("auto_fallback")
+            check("get_config 返回缓存只读快照（重复读取不复制）", snap_same is snap_before)
+            gateway.update_config(lambda cfg: cfg.__setitem__("auto_fallback", not cfg["auto_fallback"]))
+            snap_after = gateway.get_config()
+            check("配置更新后旧快照保持不变（并发请求读到一致配置）",
+                  snap_before.get("auto_fallback") == old_auto
+                  and snap_after is not snap_before
+                  and snap_after.get("auto_fallback") == (not old_auto))
+            gateway.update_config(lambda cfg: cfg.__setitem__("auto_fallback", old_auto))
+
+            # ---------- 13b. 成功请求不预计算 fallback 候选
+            orig_fc = gateway.fallback_candidates
+            fc_calls = {"n": 0}
+
+            def counting_fc(*args, **kwargs):
+                fc_calls["n"] += 1
+                return orig_fc(*args, **kwargs)
+
+            gateway.fallback_candidates = counting_fc
+            try:
+                adm("PUT", "/fallback", json={"order": ["ant:quota-1", "ant:m1"]})
+                r_ok = c.post(f"{gw}/v1/chat/completions", headers=H, json={"model": "ant/m1", "messages": []})
+                calls_after_ok = fc_calls["n"]
+                r_fb = c.post(f"{gw}/v1/chat/completions", headers=H, json={"model": "ant/quota-1", "messages": []})
+                calls_after_fb = fc_calls["n"]
+            finally:
+                gateway.fallback_candidates = orig_fc
+            check("成功请求不计算 fallback 候选，额度失败时才按需展开",
+                  r_ok.status_code == 200 and calls_after_ok == 0
+                  and r_fb.status_code == 200 and calls_after_fb == 1
+                  and r_fb.headers.get("x-gateway-fallback") == "1",
+                  f"ok={calls_after_ok} fb={calls_after_fb} status={r_fb.status_code}")
             adm("PUT", "/fallback", json={"order": ["ant:quota-1", "ant:quota-2", "ant:m1"]})
 
             # ---------- 14. 配置热更新（外部改文件）与损坏自救
