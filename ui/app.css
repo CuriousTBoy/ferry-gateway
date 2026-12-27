@@ -228,6 +228,7 @@ input[type=checkbox] { accent-color: var(--accent-fill); }
 .notice.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
 .notice.err { color: var(--err); border-color: var(--err-line); background: var(--err-bg); }
 .notice .notice-text { flex: 1 1 240px; overflow-wrap: anywhere; }
+.notice .notice-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 /* ------------------------------------------------------------------ 按钮 / 图标按钮 / 开关 */
 .btn {
