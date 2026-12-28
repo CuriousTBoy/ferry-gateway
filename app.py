@@ -289,6 +289,13 @@ def key_hint(key: str) -> str | None:
     return "…" + key[-4:] if len(key) >= 4 else "…"
 
 
+def _clean_quota_scope(value: Any) -> str:
+    scope = str(value or "model").strip().lower()
+    if scope not in ("model", "channel"):
+        raise HTTPException(status_code=400, detail="quota_scope 只能是 model 或 channel")
+    return scope
+
+
 def public_channel(ch: dict) -> dict:
     """管理页展示用的渠道视图：绝不包含 api_key 明文。"""
     pool = list(dict.fromkeys([*ch.get("models", []), *ch.get("available_models", [])]))
@@ -297,6 +304,7 @@ def public_channel(ch: dict) -> dict:
         "name": ch["name"],
         "prefix": ch["prefix"],
         "base_url": ch["base_url"],
+        "quotaScope": ch.get("quota_scope", "model"),
         "enabled": bool(ch.get("enabled")),
         "hasKey": bool(ch.get("api_key")),
         "keyHint": key_hint(ch.get("api_key", "")),
@@ -522,8 +530,12 @@ def split_key(key: str) -> tuple[str, str] | None:
     return cid, mid
 
 
-def fallback_candidates(cfg: dict, failed_ch: dict, failed_model: str) -> list[tuple[dict, str]]:
-    """唯一候选算法：在 fallback.order 中取失败项之后、同分类、渠道启用且有 Key、模型已启用的项（仅后继，不环绕）。"""
+def fallback_candidates(cfg: dict, failed_ch: dict, failed_model: str, *, same_channel_allowed: bool = True) -> list[tuple[dict, str]]:
+    """唯一候选算法：在 fallback.order 中取失败项之后、同分类、渠道启用且有 Key、模型已启用的项（仅后继，不环绕）。
+
+    quota_scope=channel 的渠道额度由整个客户端/端点共享，换同渠道（或同一 base_url）的模型
+    无法绕开限流，只会对同一上游连续试探，因此此类渠道不生成同渠道候选。
+    """
     cls = classify_model(failed_model)
     if cls not in FALLBACK_CLASSES:
         return []
@@ -534,14 +546,20 @@ def fallback_candidates(cfg: dict, failed_ch: dict, failed_model: str) -> list[t
     except (ValueError, AttributeError):
         return []
     # 只对当前可参与切换的渠道建索引；用 set 做 O(1) 模型启用判断，避免大模型池下退化为 O(N²)。
+    failed_id = str(failed_ch.get("id") or "")
+    failed_ep = str(failed_ch.get("base_url") or "").strip().rstrip("/").lower()
     eligible: dict[str, tuple[dict, set[str]]] = {}
     for c in cfg.get("channels", []):
         if not c or not c.get("enabled") or not c.get("api_key"):
             continue
+        cid = str(c.get("id") or "")
+        ep = str(c.get("base_url") or "").strip().rstrip("/").lower()
+        if not same_channel_allowed and (cid == failed_id or (failed_ep and ep == failed_ep)):
+            continue
         models = c.get("models") or []
         if not models:
             continue
-        eligible[str(c.get("id"))] = (c, set(models))
+        eligible[cid] = (c, set(models))
     out: list[tuple[dict, str]] = []
     seen: set[str] = set()
     cat_cache: dict[str, str] = {}
@@ -818,7 +836,9 @@ async def _proxy_with_fallback(request: Request, *, protocol: str, endpoint: str
         """仅在确实需要切换时才展开候选：成功请求不为 fallback 候选付费。"""
         nonlocal fallbacks_loaded
         if not fallbacks_loaded:
-            attempts.extend(fallback_candidates(cfg, ch0, um0))
+            attempts.extend(fallback_candidates(
+                cfg, ch0, um0, same_channel_allowed=(ch0.get("quota_scope") != "channel")
+            ))
             fallbacks_loaded = True
         return len(attempts)
 
@@ -1143,6 +1163,7 @@ async def create_channel(request: Request):
     base_url = _clean_base_url(body.get("base_url"))
     name = _clean_name(body.get("name"), prefix)
     api_key = body.get("api_key").strip() if isinstance(body.get("api_key"), str) else ""
+    quota_scope = _clean_quota_scope(body.get("quota_scope"))
 
     def mutate(cfg: dict) -> str:
         if any(c["prefix"] == prefix for c in cfg["channels"]):
@@ -1153,6 +1174,7 @@ async def create_channel(request: Request):
             cid = "ch_" + secrets.token_hex(3)
         cfg["channels"].append({
             "id": cid, "name": name, "prefix": prefix, "base_url": base_url, "api_key": api_key,
+            "quota_scope": quota_scope,
             "enabled": True, "models": [], "available_models": [],
             "available_fetched_at": None, "available_source_url": None,
         })
@@ -1184,6 +1206,8 @@ async def update_channel(cid: str, request: Request):
             ch["api_key"] = body["api_key"].strip()
         if "enabled" in body:
             ch["enabled"] = bool(body["enabled"])
+        if "quota_scope" in body or "quotaScope" in body:
+            ch["quota_scope"] = _clean_quota_scope(body.get("quota_scope", body.get("quotaScope")))
         if isinstance(body.get("models"), list):  # 兼容 v1 页面/脚本：PUT 渠道时顺便保存启用清单
             ch["models"] = _clean_models(body["models"])
 
@@ -1249,7 +1273,9 @@ def preview_fallback(request: Request, model: str = ""):
     ch, um = resolved
     key0 = order_key(ch["id"], um)
     order = list((cfg.get("fallback") or {}).get("order") or [])
-    cands = fallback_candidates(cfg, ch, um) if cfg.get("auto_fallback") else []
+    cands = fallback_candidates(
+        cfg, ch, um, same_channel_allowed=(ch.get("quota_scope") != "channel")
+    ) if cfg.get("auto_fallback") else []
     reason = ""
     if not cfg.get("auto_fallback"):
         reason = "额度耗尽自动切换已关闭"

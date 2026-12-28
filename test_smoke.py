@@ -158,6 +158,25 @@ def main() -> int:
         passed += 1
         print(f"  ok  {name}")
 
+    # 渠道级额度：quota_scope=channel 时排除同渠道/同源 base_url 的候选，跨渠道仍可切换
+    qcfg = {
+        "channels": [
+            {"id": "fc", "prefix": "freecode", "base_url": "http://127.0.0.1:18600/freecode/v1",
+             "api_key": "k", "enabled": True, "models": ["m1", "m2"], "quota_scope": "channel"},
+            {"id": "dup", "prefix": "dup", "base_url": "http://127.0.0.1:18600/freecode/v1/",
+             "api_key": "k", "enabled": True, "models": ["m3"]},
+            {"id": "other", "prefix": "other", "base_url": "http://127.0.0.1:18600/loomy/v1",
+             "api_key": "k", "enabled": True, "models": ["m4"]},
+        ],
+        "fallback": {"order": ["fc:m1", "fc:m2", "dup:m3", "other:m4"]},
+    }
+    fc_ch = qcfg["channels"][0]
+    check("quota_scope=channel 仅跨渠道回退，不串联同渠道模型",
+          [m for _, m in gateway.fallback_candidates(
+              qcfg, fc_ch, "m1", same_channel_allowed=(fc_ch.get("quota_scope") != "channel"))] == ["m4"])
+    check("默认 model 级额度保留同渠道向后候选",
+          [m for _, m in gateway.fallback_candidates(qcfg, fc_ch, "m1")] == ["m2", "m3", "m4"])
+
     try:
         with httpx.Client(timeout=30) as c:
             def adm(method: str, path: str, **kw):
@@ -438,12 +457,14 @@ def main() -> int:
             times.sort()
             med = times[len(times) // 2]
             check("save_config 中位耗时 < 20ms（不再逐次跑 icacls）", med < 20, f"median={med:.1f}ms max={times[-1]:.1f}ms")
-            acl = subprocess.run(["icacls", str(Path(tmp_dir) / "config.json")], capture_output=True, text=True).stdout
+            acl = subprocess.run(["icacls", str(Path(tmp_dir) / "config.json")],
+                                 capture_output=True, text=True, encoding="mbcs", errors="ignore").stdout
             check("config.json ACL 仅当前用户（不继承 SYSTEM/Administrators）",
                   "SYSTEM" not in acl and "Administrators" not in acl and os.environ.get("USERNAME", "") in acl, acl)
             usg = Path(tmp_dir) / "usage.jsonl"
             if usg.exists():
-                acl_u = subprocess.run(["icacls", str(usg)], capture_output=True, text=True).stdout
+                acl_u = subprocess.run(["icacls", str(usg)],
+                                       capture_output=True, text=True, encoding="mbcs", errors="ignore").stdout
                 check("usage.jsonl 同样继承收紧后的 ACL", "SYSTEM" not in acl_u and "Administrators" not in acl_u, acl_u)
 
             # ---------- 16. 用量日志：尾部读取、轮转、客户端断开
